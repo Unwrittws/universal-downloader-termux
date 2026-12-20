@@ -26,8 +26,8 @@ Clone repository:
 
     pkg update -y
     pkg install git -y
-    git clone https://github.com/USERNAME/REPOSITORY.git
-    cd REPOSITORY
+    git clone https://github.com/Unwrittws/universal-downloader-termux.git
+    cd universal-downloader-termux
 
 Jalankan installer:
 
@@ -42,7 +42,7 @@ Jalankan:
 
     ud
 
-Ganti USERNAME dan REPOSITORY dengan alamat repository GitHub resmi proyek.
+Repository resmi: https://github.com/Unwrittws/universal-downloader-termux
 
 ## Lokasi unduhan
 
