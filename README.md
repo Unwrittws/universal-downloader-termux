@@ -65,5 +65,6 @@ Termux:API digunakan untuk pemindaian media Android jika tersedia.
 ## Catatan penggunaan
 Gunakan aplikasi hanya untuk mengunduh konten yang kamu miliki atau yang pemiliknya mengizinkan. Patuhi hak cipta dan ketentuan layanan platform. Aplikasi tidak dirancang untuk mengakali DRM, paywall, atau akses privat.
 
-## Lisensi
-Lisensi proyek akan ditentukan sebelum rilis publik.
+## License
+
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
