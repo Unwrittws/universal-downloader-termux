@@ -40,7 +40,7 @@ Muat alias:
 
 Jalankan:
 
-    ud
+    down
 
 Repository resmi: https://github.com/Unwrittws/universal-downloader-termux
 

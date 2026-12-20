@@ -35,13 +35,18 @@ fi
 mkdir -p "$HOME/storage/shared/UniversalDownloader"
 
 echo ""
-echo "[5/5] Menyiapkan perintah ud..."
+echo "[5/5] Menyiapkan perintah down..."
 touch "$HOME/.bashrc"
 
-ALIAS_LINE="alias ud=\"python $PROJECT_DIR/main.py\""
+ALIAS_LINE="alias down=\"python $PROJECT_DIR/main.py\""
 
-if ! grep -Fqx "$ALIAS_LINE" "$HOME/.bashrc"; then
+if grep -Fqx "$ALIAS_LINE" "$HOME/.bashrc"; then
+    echo "Alias down sudah tersedia."
+elif grep -q '^alias down=' "$HOME/.bashrc"; then
+    echo "Alias down sudah ada dan tidak akan ditimpa."
+else
     printf '\n%s\n' "$ALIAS_LINE" >> "$HOME/.bashrc"
+    echo "Alias down berhasil ditambahkan."
 fi
 
 chmod +x "$PROJECT_DIR/main.py"
@@ -55,5 +60,5 @@ echo "$HOME/storage/shared/UniversalDownloader"
 echo ""
 echo "Jalankan:"
 echo "source ~/.bashrc"
-echo "ud"
+echo "down"
 echo "======================================"
