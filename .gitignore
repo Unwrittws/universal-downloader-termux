@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+
+# Personal data
+batch.txt
+*.sqlite
+*.sqlite3
+*.db
+*.log
+cookies.txt
+cookies*.txt
+*.cookies
+
+# Backups
+*.backup
+*.backup_*
+*_backup*.py
+main_v2_backup.py
+main_v21_backup.py
+
+# Local environment
+.env
+.env.*
+.DS_Store
+
+# Development scripts - not for public release
+add_*.py
+apply_*.py
+fix_*.py
+patch_*.py
+main_before*.py
+main_backup*.py
+main_backup_*.py
+*_before_*.py
+*_backup*.py
+*.backup_*
+*.backup
