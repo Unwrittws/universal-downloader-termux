@@ -229,6 +229,7 @@ def banner():
     )
 
 
+
 def pause():
     input(f"\n{YELLOW}Tekan Enter untuk kembali...{RESET}")
     clear()
@@ -877,6 +878,9 @@ def main():
         menu.add_row("0", "[bold red]Keluar[/bold red]")
 
         console.print(menu)
+        console.print(Align.center(Text("© 2026 UNWRITTWS", style="bold bright_magenta")))
+        console.print(Align.center(Text("Developed by Unwrittws · MIT License", style="dim purple")))
+
 
         choice = input("\nPilih menu: ").strip()
 
