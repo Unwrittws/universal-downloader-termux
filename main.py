@@ -9,10 +9,12 @@ import sqlite3
 import subprocess
 import shutil
 import re
+import html
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
+from urllib.request import Request, urlopen
 
 from rich.console import Console
 from rich.panel import Panel
@@ -372,7 +374,7 @@ def run_download(url, fmt="bv*+ba/b", quality="Best available",
                  audio_only=False, thumbnail=False):
     if not valid_url(url):
         print(RED + "URL tidak valid. Gunakan tautan http:// atau https://." + RESET)
-        return
+        return "invalid"
 
     platform = platform_guess(url)
     print(f"\n{CYAN}Platform terdeteksi:{RESET} {platform}")
@@ -503,6 +505,7 @@ def run_download(url, fmt="bv*+ba/b", quality="Best available",
             print(f"Lokasi: {target_dir}")
         else:
             print(RED + "\nUnduhan gagal. Periksa URL, akses konten, atau versi yt-dlp." + RESET)
+        return status
     except KeyboardInterrupt:
         if "process" in locals() and process is not None:
             if process.poll() is None:
@@ -518,6 +521,7 @@ def run_download(url, fmt="bv*+ba/b", quality="Best available",
 
         record(url, title, platform, media_type, quality, "interrupted", str(target_dir))
         print(YELLOW + "\nUnduhan dihentikan pengguna." + RESET)
+        return "interrupted"
 
 def choose_quality():
     print("\nPilih kualitas maksimum:")
@@ -724,6 +728,659 @@ def settings():
 
 
 
+
+
+def parse_episode_selection(spec, episodes):
+    by_code = {ep["code"].upper(): ep for ep in episodes}
+    by_number = {}
+
+    for ep in episodes:
+        by_number.setdefault(int(ep["number"]), []).append(ep)
+
+    selected = []
+
+    def add_number(number):
+        matches = by_number.get(number, [])
+        if not matches:
+            raise ValueError(f"Episode {number:02d} tidak tersedia.")
+        if len(matches) > 1:
+            codes = ", ".join(ep["code"] for ep in matches)
+            raise ValueError(
+                f"Nomor {number:02d} terdapat di beberapa season. "
+                f"Gunakan: {codes}"
+            )
+        selected.append(matches[0])
+
+    for part in spec.replace(" ", "").upper().split(","):
+        if not part:
+            raise ValueError("Ada bagian pilihan episode yang kosong.")
+
+        if "-" in part:
+            pieces = part.split("-")
+            if len(pieces) != 2:
+                raise ValueError(f"Rentang tidak valid: {part}")
+
+            first, last = pieces
+
+            if first in by_code and last in by_code:
+                a = by_code[first]
+                b = by_code[last]
+
+                if a["season"] != b["season"]:
+                    raise ValueError("Rentang tidak boleh melintasi season.")
+                if a["number"] > b["number"]:
+                    raise ValueError("Urutan rentang tidak valid.")
+
+                for number in range(a["number"], b["number"] + 1):
+                    matches = [
+                        ep for ep in episodes
+                        if ep["season"] == a["season"]
+                        and ep["number"] == number
+                    ]
+                    if matches:
+                        selected.append(matches[0])
+                continue
+
+            if first.isdigit() and last.isdigit():
+                start, end = int(first), int(last)
+                if start < 1 or end < start:
+                    raise ValueError(f"Rentang tidak valid: {part}")
+                for number in range(start, end + 1):
+                    add_number(number)
+                continue
+
+            raise ValueError(f"Rentang tidak valid: {part}")
+
+        if part in by_code:
+            selected.append(by_code[part])
+        elif part.isdigit() and int(part) > 0:
+            add_number(int(part))
+        else:
+            raise ValueError(f"Episode tidak tersedia atau format salah: {part}")
+
+    if not selected:
+        raise ValueError("Belum ada episode yang dipilih.")
+
+    unique = []
+    seen = set()
+    for ep in selected:
+        if ep["url"] not in seen:
+            unique.append(ep)
+            seen.add(ep["url"])
+
+    return unique
+
+
+def download_episode_queue(selected_episodes, fmt, label):
+    total = len(selected_episodes)
+    succeeded = []
+    failed = []
+    stopped = False
+
+    console.print(Panel(
+        f"[bold]ANTREAN DIMULAI[/bold]\n"
+        f"Jumlah episode: {total}\nKualitas: {label}\n"
+        "Maksimal percobaan: 3 kali per episode",
+        border_style="bright_magenta"
+    ))
+
+    try:
+        for index, episode in enumerate(selected_episodes, start=1):
+            code = episode.get("code", str(episode["number"]))
+
+            console.print(
+                f"\n[bold cyan]ANTREAN {index}/{total} — {code}[/bold cyan]"
+            )
+            console.print(f"[dim]{episode['title']}[/dim]")
+
+            result = "failed"
+
+            for attempt in range(1, 4):
+                console.print(
+                    f"[yellow]Percobaan {attempt}/3 — {code}[/yellow]"
+                )
+
+                result = run_download(episode["url"], fmt, label)
+
+                if result == "success":
+                    succeeded.append(code)
+                    console.print(
+                        f"[bold green]{code} berhasil.[/bold green]"
+                    )
+                    break
+
+                if result == "interrupted":
+                    stopped = True
+                    break
+
+                if attempt < 3:
+                    console.print("[yellow]Gagal. Mencoba kembali...[/yellow]")
+
+            if stopped:
+                break
+
+            if result != "success":
+                failed.append(code)
+                console.print(
+                    f"[bold red]{code} gagal setelah 3 percobaan. "
+                    "Lanjut ke episode berikutnya.[/bold red]"
+                )
+
+    except KeyboardInterrupt:
+        stopped = True
+        console.print("\n[yellow]Antrean dihentikan pengguna.[/yellow]")
+
+    console.print(Panel(
+        f"[bold]LAPORAN ANTREAN[/bold]\n"
+        f"Total dipilih : {total}\n"
+        f"Berhasil      : {len(succeeded)} "
+        f"({', '.join(succeeded) or '-'})\n"
+        f"Gagal         : {len(failed)} "
+        f"({', '.join(failed) or '-'})\n"
+        f"Belum diproses: {total - len(succeeded) - len(failed)}\n"
+        f"Status        : {'Dihentikan' if stopped else 'Selesai'}",
+        border_style="green" if not failed and not stopped else "yellow"
+    ))
+
+
+def anichin_episode_selector():
+    """Katalog AniChin dengan menu season dan episode bernomor."""
+    clear()
+    console.print(Panel(
+        "[bold white]ANICHIN EPISODE SELECTOR[/bold white]\n"
+        "[dim]Pilih season, kemudian pilih nomor episode[/dim]",
+        border_style="bright_magenta"
+    ))
+
+    series_url = input("\nTempel URL halaman serial AniChin: ").strip()
+
+    parsed = urlparse(series_url)
+    allowed_hosts = {
+        "anichin.moe", "www.anichin.moe",
+        "anichin.care", "www.anichin.care"
+    }
+
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in allowed_hosts:
+        console.print("[red]URL harus berasal dari domain AniChin yang didukung.[/red]")
+        return
+
+    try:
+        req = Request(series_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=25) as response:
+            final_url = response.geturl()
+            if urlparse(final_url).hostname not in allowed_hosts:
+                console.print("[red]Alamat dialihkan ke domain yang tidak dikenal.[/red]")
+                return
+            page = response.read().decode("utf-8", errors="replace")
+
+    except Exception as exc:
+        console.print(f"[red]Gagal membaca halaman: {exc}[/red]")
+        return
+
+    blocks = re.findall(
+        r'<div[^>]*class=["\'][^"\']*\beplister\b[^"\']*["\'][^>]*>'
+        r'.*?<ul[^>]*>(.*?)</ul>',
+        page, re.I | re.S
+    )
+
+    episodes = []
+    movies = []
+    seen = set()
+
+    def clean_text(value):
+        return html.unescape(re.sub(r"<[^>]+>", "", value)).strip()
+
+    for block in blocks:
+        items = re.findall(r"<li\b[^>]*>(.*?)</li>", block, re.I | re.S)
+
+        for item in items:
+            link = re.search(r'<a[^>]+href=["\']([^"\']+)', item, re.I)
+            number = re.search(
+                r'class=["\'][^"\']*\bepl-num\b[^>]*>(.*?)</div>',
+                item, re.I | re.S
+            )
+            title = re.search(
+                r'class=["\'][^"\']*\bepl-title\b[^>]*>(.*?)</div>',
+                item, re.I | re.S
+            )
+
+            if not (link and number and title):
+                continue
+
+            number_text = clean_text(number.group(1))
+            title_text = clean_text(title.group(1))
+            episode_url = urljoin(final_url, html.unescape(link.group(1)))
+
+            if urlparse(episode_url).hostname not in allowed_hosts:
+                continue
+
+            if number_text.lower() == "movie":
+                key = ("movie", episode_url.rstrip("/").lower())
+                if key not in seen:
+                    movies.append({
+                        "number": "Movie",
+                        "title": title_text,
+                        "url": episode_url
+                    })
+                    seen.add(key)
+                continue
+
+            if not number_text.isdigit():
+                continue
+
+            key = ("episode", episode_url.rstrip("/").lower())
+            if key in seen:
+                continue
+
+            season_match = re.search(
+                r"season[\s-]*(\d+)",
+                title_text + " " + episode_url,
+                re.I
+            )
+            season = int(season_match.group(1)) if season_match else 1
+            episode_number = int(number_text)
+
+            episodes.append({
+                "number": episode_number,
+                "season": season,
+                "code": f"S{season}E{episode_number:02d}",
+                "title": title_text,
+                "url": episode_url
+            })
+            seen.add(key)
+
+    if not episodes and not movies:
+        console.print("[yellow]Daftar episode tidak ditemukan pada halaman ini.[/yellow]")
+        pause()
+        return
+
+    seasons = sorted({ep["season"] for ep in episodes})
+
+    console.print(Panel(
+        f"[bold green]Katalog berhasil dibaca[/bold green]\n"
+        f"Season: {len(seasons)} | Episode: {len(episodes)} | Movie: {len(movies)}",
+        border_style="green"
+    ))
+    pause()
+
+    def episode_actions(selected, allow_queue=True):
+        while True:
+            clear()
+            console.print(Panel(
+                f"[bold green]{selected['title']}[/bold green]\n"
+                f"Kode: {selected.get('code', selected['number'])}\n"
+                f"URL: {selected['url']}",
+                title="EPISODE DIPILIH",
+                border_style="green"
+            ))
+
+            action_menu = Table(
+                title="TINDAKAN EPISODE",
+                border_style="bright_magenta",
+                header_style="bold bright_magenta",
+                expand=True
+            )
+            action_menu.add_column("NO", justify="center", width=5)
+            action_menu.add_column("TINDAKAN")
+            action_menu.add_row("1", "Download")
+            action_menu.add_row("2", "Buka halaman episode")
+            action_menu.add_row("3", "Kembali memilih episode")
+            if allow_queue:
+                action_menu.add_row("4", "Download antrean beberapa episode")
+            action_menu.add_row("0", "Kembali ke menu AniChin")
+            console.print(action_menu)
+
+            action = input("\nPilih tindakan: ").strip()
+
+            if action == "0":
+                return "exit"
+
+            if action == "3":
+                return "back"
+
+            if action == "1":
+                console.print(
+                    "[yellow]Pastikan kamu memiliki hak atau izin "
+                    "untuk mengunduh konten ini.[/yellow]"
+                )
+                confirm = input(
+                    "Saya memiliki izin. Lanjutkan? (y/n): "
+                ).strip().lower()
+
+                if confirm == "y":
+                    fmt, label = choose_quality()
+                    run_download(selected["url"], fmt, label)
+                    return "done"
+
+                console.print("[yellow]Download dibatalkan.[/yellow]")
+                continue
+
+            if action == "4" and allow_queue:
+                console.print(
+                    "[yellow]Gunakan hanya untuk konten yang kamu "
+                    "miliki atau berhak unduh.[/yellow]"
+                )
+                confirm = input(
+                    "Saya memiliki hak/izin. Lanjutkan? (y/n): "
+                ).strip().lower()
+
+                if confirm != "y":
+                    console.print("[yellow]Antrean dibatalkan.[/yellow]")
+                    continue
+
+                console.print(
+                    "\nContoh: S1E01-S1E05 | S1E02,S2E02 | 3,5,8"
+                )
+                spec = input("Masukkan episode yang ingin diunduh: ").strip()
+
+                try:
+                    selected_episodes = parse_episode_selection(spec, episodes)
+                except ValueError as exc:
+                    console.print(f"[red]{exc}[/red]")
+                    pause()
+                    continue
+
+                console.print(
+                    "[cyan]Urutan antrean: "
+                    + ", ".join(ep["code"] for ep in selected_episodes)
+                    + "[/cyan]"
+                )
+
+                fmt, label = choose_quality()
+                download_episode_queue(selected_episodes, fmt, label)
+                pause()
+                return "done"
+
+            if action == "2":
+                if shutil.which("termux-open"):
+                    subprocess.run(
+                        ["termux-open", selected["url"]],
+                        check=False
+                    )
+                else:
+                    console.print("[cyan]Buka URL ini di browser:[/cyan]")
+                    console.print(selected["url"])
+                continue
+
+            console.print("[red]Pilihan tidak tersedia.[/red]")
+            pause()
+
+    while True:
+        clear()
+        season_menu = Table(
+            title="PILIH SEASON",
+            border_style="bright_magenta",
+            header_style="bold bright_magenta",
+            expand=True
+        )
+        season_menu.add_column("NO", justify="center", width=6)
+        season_menu.add_column("SEASON")
+        season_menu.add_column("JUMLAH EPISODE", justify="center")
+
+        for index, season in enumerate(seasons, start=1):
+            count = sum(1 for ep in episodes if ep["season"] == season)
+            season_menu.add_row(str(index), f"Season {season}", str(count))
+
+        movie_choice = len(seasons) + 1
+        if movies:
+            season_menu.add_row(str(movie_choice), "Movie / Film", str(len(movies)))
+
+        season_menu.add_row("0", "Kembali", "-")
+        console.print(season_menu)
+
+        choice = input("\nPilih season: ").strip()
+
+        if choice == "0":
+            return
+
+        if not choice.isdigit():
+            console.print("[red]Masukkan nomor menu yang benar.[/red]")
+            pause()
+            continue
+
+        selected_index = int(choice)
+
+        if movies and selected_index == movie_choice:
+            while True:
+                clear()
+                movie_table = Table(
+                    title="PILIH MOVIE",
+                    border_style="bright_magenta",
+                    expand=True
+                )
+                movie_table.add_column("NO", justify="center", width=6)
+                movie_table.add_column("JUDUL")
+
+                for index, movie in enumerate(movies, start=1):
+                    movie_table.add_row(str(index), movie["title"])
+
+                movie_table.add_row("0", "Kembali")
+                console.print(movie_table)
+
+                movie_input = input("\nPilih movie: ").strip()
+
+                if movie_input == "0":
+                    break
+
+                if not movie_input.isdigit() or not (1 <= int(movie_input) <= len(movies)):
+                    console.print("[red]Nomor movie tidak tersedia.[/red]")
+                    pause()
+                    continue
+
+                result = episode_actions(movies[int(movie_input) - 1], allow_queue=False)
+                if result == "exit":
+                    return
+                if result == "done":
+                    return
+
+            continue
+
+        if not (1 <= selected_index <= len(seasons)):
+            console.print("[red]Season tidak tersedia.[/red]")
+            pause()
+            continue
+
+        selected_season = seasons[selected_index - 1]
+        season_episodes = sorted(
+            [ep for ep in episodes if ep["season"] == selected_season],
+            key=lambda ep: ep["number"]
+        )
+
+        while True:
+            clear()
+
+            episode_table = Table(
+                title=f"SEASON {selected_season} — DAFTAR EPISODE",
+                border_style="bright_magenta",
+                header_style="bold bright_magenta",
+                expand=True
+            )
+            episode_table.add_column("NO", justify="center", width=6)
+            episode_table.add_column("EPISODE", justify="center", width=12)
+            episode_table.add_column("JUDUL")
+
+            for index, ep in enumerate(season_episodes, start=1):
+                episode_table.add_row(
+                    str(index),
+                    f"Episode {ep['number']:02d}",
+                    ep["title"]
+                )
+
+            console.print(episode_table)
+
+            action_menu = Table(
+                title="TINDAKAN EPISODE",
+                border_style="bright_magenta",
+                header_style="bold bright_magenta",
+                expand=True
+            )
+            action_menu.add_column("NO", justify="center", width=6)
+            action_menu.add_column("TINDAKAN")
+            action_menu.add_row("1", "Download episode")
+            action_menu.add_row("2", "Buka halaman episode")
+            action_menu.add_row("3", "Download antrean")
+            action_menu.add_row("0", "Kembali ke menu AniChin")
+
+            console.print(action_menu)
+
+            action = input("\nPilih tindakan: ").strip()
+
+            if action == "0":
+                return
+
+            if action not in ("1", "2", "3"):
+                console.print("[red]Pilihan tindakan tidak tersedia.[/red]")
+                pause()
+                continue
+
+            if action in ("1", "2"):
+                episode_choice = input(
+                    "\nPilih nomor episode: "
+                ).strip()
+
+                if not episode_choice.isdigit():
+                    console.print("[red]Masukkan nomor episode yang benar.[/red]")
+                    pause()
+                    continue
+
+                episode_index = int(episode_choice)
+
+                if not (1 <= episode_index <= len(season_episodes)):
+                    console.print("[red]Nomor episode tidak tersedia.[/red]")
+                    pause()
+                    continue
+
+                selected = season_episodes[episode_index - 1]
+
+                if action == "1":
+                    console.print(Panel(
+                        f"[bold green]{selected['title']}[/bold green]\n"
+                        f"Kode: {selected['code']}",
+                        title="EPISODE DIPILIH",
+                        border_style="green"
+                    ))
+
+                    console.print(
+                        "[yellow]Pastikan kamu memiliki hak atau izin "
+                        "untuk mengunduh konten ini.[/yellow]"
+                    )
+                    confirm = input(
+                        "Saya memiliki izin. Lanjutkan? (y/n): "
+                    ).strip().lower()
+
+                    if confirm == "y":
+                        fmt, label = choose_quality()
+                        run_download(selected["url"], fmt, label)
+                        return
+
+                    console.print("[yellow]Download dibatalkan.[/yellow]")
+                    pause()
+                    continue
+
+                if action == "2":
+                    console.print(Panel(
+                        f"[bold green]{selected['title']}[/bold green]\n"
+                        f"{selected['url']}",
+                        title="EPISODE DIPILIH",
+                        border_style="green"
+                    ))
+
+                    if shutil.which("termux-open"):
+                        subprocess.run(
+                            ["termux-open", selected["url"]],
+                            check=False
+                        )
+                    else:
+                        console.print("[cyan]Buka URL ini di browser:[/cyan]")
+                        console.print(selected["url"])
+
+                    pause()
+                    continue
+
+            if action == "3":
+                console.print(
+                    "[yellow]Gunakan hanya untuk konten yang kamu "
+                    "miliki atau berhak unduh.[/yellow]"
+                )
+                confirm = input(
+                    "Saya memiliki hak/izin. Lanjutkan? (y/n): "
+                ).strip().lower()
+
+                if confirm != "y":
+                    console.print("[yellow]Antrean dibatalkan.[/yellow]")
+                    pause()
+                    continue
+
+                console.print(
+                    "\nContoh pilihan: 1-5 | 1,3,5 | 2,4-7"
+                )
+                spec = input(
+                    "Masukkan nomor episode yang ingin diunduh: "
+                ).strip()
+
+                try:
+                    selected_indices = []
+
+                    for part in spec.split(","):
+                        part = part.strip()
+
+                        if not part:
+                            raise ValueError("Pilihan episode kosong.")
+
+                        if "-" in part:
+                            bounds = part.split("-")
+
+                            if len(bounds) != 2 or not all(
+                                value.strip().isdigit() for value in bounds
+                            ):
+                                raise ValueError("Format rentang tidak valid.")
+
+                            first, last = [
+                                int(value.strip()) for value in bounds
+                            ]
+
+                            if first > last:
+                                raise ValueError("Rentang episode tidak valid.")
+
+                            selected_indices.extend(range(first, last + 1))
+
+                        elif part.isdigit():
+                            selected_indices.append(int(part))
+
+                        else:
+                            raise ValueError("Gunakan nomor episode saja.")
+
+                    if not selected_indices:
+                        raise ValueError("Belum ada episode yang dipilih.")
+
+                    if any(
+                        number < 1 or number > len(season_episodes)
+                        for number in selected_indices
+                    ):
+                        raise ValueError("Nomor episode berada di luar daftar.")
+
+                    selected_indices = list(dict.fromkeys(selected_indices))
+                    selected_episodes = [
+                        season_episodes[number - 1]
+                        for number in selected_indices
+                    ]
+
+                except ValueError as exc:
+                    console.print(f"[red]{exc}[/red]")
+                    pause()
+                    continue
+
+                console.print(
+                    "[cyan]Urutan antrean: "
+                    + ", ".join(ep["code"] for ep in selected_episodes)
+                    + "[/cyan]"
+                )
+
+                fmt, label = choose_quality()
+                download_episode_queue(selected_episodes, fmt, label)
+                pause()
+                return
+
 def platform_action_menu(platform):
     while True:
         clear()
@@ -747,6 +1404,8 @@ def platform_action_menu(platform):
         menu.add_row("3", "Video + thumbnail")
         menu.add_row("4", "Foto / galeri")
         menu.add_row("5", "Format / resolusi")
+        if platform == "AniChin":
+            menu.add_row("6", "Pilih episode AniChin")
         menu.add_row("0", "[bold red]Kembali[/bold red]")
 
         console.print(menu)
@@ -757,8 +1416,14 @@ def platform_action_menu(platform):
             clear()
             return
 
-        if choice not in ("1", "2", "3", "4", "5"):
+        allowed_choices = ("1", "2", "3", "4", "5", "6") if platform == "AniChin" else ("1", "2", "3", "4", "5")
+        if choice not in allowed_choices:
             console.print("[red]Pilihan tidak tersedia.[/red]")
+            pause()
+            continue
+
+        if choice == "6" and platform == "AniChin":
+            anichin_episode_selector()
             pause()
             continue
 
